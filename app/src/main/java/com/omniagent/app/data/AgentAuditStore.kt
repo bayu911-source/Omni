@@ -68,7 +68,7 @@ class AgentAuditStore(context: Context) :
                 """
                 DELETE FROM agent_audit
                 WHERE id NOT IN (
-                    SELECT id FROM agent_audit ORDER BY id DESC LIMIT $MAX_EVENTS
+                    SELECT id FROM agent_audit ORDER BY id DESC LIMIT ${AuditEventPolicy.MAX_EVENTS}
                 )
                 """.trimIndent()
             )
@@ -80,7 +80,6 @@ class AgentAuditStore(context: Context) :
 
     @Synchronized
     fun latest(runId: String, limit: Int = 100): List<StoredAuditEvent> {
-        require(runId.isNotBlank()) { "runId must not be blank." }
         val rows = mutableListOf<StoredAuditEvent>()
         readableDatabase.rawQuery(
             """
