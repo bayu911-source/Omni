@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.omniagent.app.domain.AuditEvent
+import com.omniagent.app.domain.AuditEventPolicy
 
 data class StoredAuditEvent(
     val runId: String,
@@ -47,10 +48,7 @@ class AgentAuditStore(context: Context) :
 
     @Synchronized
     fun append(runId: String, event: AuditEvent) {
-        require(runId.isNotBlank()) { "runId must not be blank." }
-        require(event.sequence > 0L) { "Audit sequence must be positive." }
-        require(event.type.isNotBlank()) { "Audit type must not be blank." }
-
+        val prepared = AuditEventPolicy.prepare(runId, event)
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -58,11 +56,11 @@ class AgentAuditStore(context: Context) :
                 "agent_audit",
                 null,
                 ContentValues().apply {
-                    put("run_id", runId.take(128))
-                    put("sequence", event.sequence)
-                    put("event_type", event.type.take(64))
-                    put("step_id", event.stepId?.take(128))
-                    put("detail", event.detail.take(2_000))
+                    put("run_id", prepared.runId)
+                    put("sequence", prepared.sequence)
+                    put("event_type", prepared.type)
+                    put("step_id", prepared.stepId)
+                    put("detail", prepared.detail)
                     put("created_at", System.currentTimeMillis())
                 }
             )
@@ -92,7 +90,7 @@ class AgentAuditStore(context: Context) :
             ORDER BY sequence DESC
             LIMIT ?
             """.trimIndent(),
-            arrayOf(runId, limit.coerceIn(1, MAX_EVENTS).toString())
+            arrayOf(AuditEventPolicy.normalizeRunId(runId), limit.coerceIn(1, AuditEventPolicy.MAX_EVENTS).toString())
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 rows += StoredAuditEvent(
@@ -119,7 +117,7 @@ class AgentAuditStore(context: Context) :
             ORDER BY id DESC
             LIMIT ?
             """.trimIndent(),
-            arrayOf(limit.coerceIn(1, MAX_EVENTS).toString())
+            arrayOf(limit.coerceIn(1, AuditEventPolicy.MAX_EVENTS).toString())
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 rows += StoredAuditEvent(
@@ -138,10 +136,7 @@ class AgentAuditStore(context: Context) :
     @Synchronized
     fun clearRun(runId: String) {
         require(runId.isNotBlank()) { "runId must not be blank." }
-        writableDatabase.delete("agent_audit", "run_id = ?", arrayOf(runId))
+        writableDatabase.delete("agent_audit", "run_id = ?", arrayOf(AuditEventPolicy.normalizeRunId(runId)))
     }
 
-    private companion object {
-        const val MAX_EVENTS = 500
-    }
 }
