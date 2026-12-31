@@ -14,9 +14,10 @@ import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
-class CloudChatClient {
-    private val http = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
+class CloudChatClient internal constructor(
+    private val http: Call.Factory = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS).callTimeout(75, TimeUnit.SECONDS).build()
+) {
 
     suspend fun complete(baseUrl: String, model: String, apiKey: String, prompt: String, context: List<Pair<String, String>>): String {
         val endpoint = validateEndpoint(baseUrl)
