@@ -15,10 +15,14 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.omniagent.app.data.AgentAuditStore
 import com.omniagent.app.data.ChatMemoryStore
@@ -72,6 +76,7 @@ private fun OmniScreen(
     launchApp: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val cloud = remember { CloudChatClient() }
     val local = remember { AgentEngine() }
     val contextManager = remember { ContextManager() }
@@ -89,6 +94,7 @@ private fun OmniScreen(
     var model by remember { mutableStateOf(initialModel) }
     var apiKey by remember { mutableStateOf("") }
     var settingsOpen by remember { mutableStateOf(false) }
+    var clearHistoryOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ToolRequest?>(null) }
     var pendingToolRunId by remember { mutableStateOf<String?>(null) }
@@ -99,6 +105,20 @@ private fun OmniScreen(
     var status by remember { mutableStateOf("Hybrid • offline") }
     var activityLog by remember { mutableStateOf("Belum ada tindakan perangkat.") }
     var errorText by remember { mutableStateOf<String?>(null) }
+
+    // Keep credentials only while the app is foregrounded; clear on background/lock.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                apiKey = ""
+                if (status == "Cloud AI • tersambung" || status == "Hybrid • cloud siap") {
+                    status = "Hybrid • offline"
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun addMessage(text: String, fromUser: Boolean) {
         messages.add(UiMessage(text, fromUser))
@@ -113,11 +133,9 @@ private fun OmniScreen(
                 Text(activityLog, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, maxLines = 1)
             }
         }, actions = {
-            IconButton(onClick = {
-                memory.clear()
-                messages.clear()
-                addMessage("Percakapan baru dimulai.", false)
-            }) { Icon(Icons.Default.Add, contentDescription = "Percakapan baru") }
+            IconButton(onClick = { clearHistoryOpen = true }) {
+                Icon(Icons.Default.Add, contentDescription = "Percakapan baru")
+            }
             IconButton(onClick = {
                 auditText = auditStore.latestAll(100).takeIf { it.isNotEmpty() }?.joinToString("\n") {
                     "${it.type} • run ${it.runId} • ${it.detail}"
@@ -309,6 +327,25 @@ private fun OmniScreen(
     }
 
 
+    if (clearHistoryOpen) {
+        AlertDialog(
+            onDismissRequest = { clearHistoryOpen = false },
+            title = { Text("Hapus riwayat percakapan?") },
+            text = { Text("Semua pesan lokal yang tersimpan akan dihapus dari perangkat. Tindakan ini tidak dapat dibatalkan.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    memory.clear()
+                    messages.clear()
+                    clearHistoryOpen = false
+                    status = if (apiKey.isBlank()) "Hybrid • offline" else "Hybrid • cloud siap"
+                }) { Text("Hapus riwayat") }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearHistoryOpen = false }) { Text("Batal") }
+            }
+        )
+    }
+
     if (auditOpen) {
         AlertDialog(
             onDismissRequest = { auditOpen = false },
@@ -347,8 +384,28 @@ private fun OmniScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(baseUrl, { baseUrl = it }, label = { Text("Base URL HTTPS") }, singleLine = true)
                     OutlinedTextField(model, { model = it }, label = { Text("Model") }, singleLine = true)
-                    OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API key (session only)") }, singleLine = true)
-                    Text("API key hanya disimpan di memori sesi aplikasi dan tidak ditulis ke database atau preferensi.", style = MaterialTheme.typography.labelSmall)
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("API key (session only)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Kunci dihapus otomatis saat aplikasi masuk ke latar belakang.",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        TextButton(onClick = {
+                            apiKey = ""
+                            status = "Hybrid • offline"
+                        }, enabled = apiKey.isNotBlank()) { Text("Hapus key") }
+                    }
+                    Text(
+                        "API key tidak ditulis ke database atau preferensi. Masukkan kembali setelah aplikasi kembali dari latar belakang.",
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
             },
             confirmButton = {
