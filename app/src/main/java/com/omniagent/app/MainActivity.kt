@@ -118,7 +118,7 @@ private fun OmniScreen(
                 addMessage("Percakapan baru dimulai.", false)
             }) { Icon(Icons.Default.Add, contentDescription = "Percakapan baru") }
             IconButton(onClick = {
-                auditText = auditStore.latestAll(100).takeIf { it.isNotEmpty() }?.joinToString("\\n") {
+                auditText = auditStore.latestAll(100).takeIf { it.isNotEmpty() }?.joinToString("\n") {
                     "${it.type} • run ${it.runId} • ${it.detail}"
                 } ?: "Belum ada riwayat audit."
                 auditOpen = true
@@ -301,7 +301,7 @@ private fun OmniScreen(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         LazyColumn(contentPadding = PaddingValues(12.dp)) {
-                            items(auditText.split("\\n")) { line ->
+                            items(auditText.split("\n")) { line ->
                                 Text(line, style = MaterialTheme.typography.bodySmall)
                                 Spacer(Modifier.height(8.dp))
                             }
