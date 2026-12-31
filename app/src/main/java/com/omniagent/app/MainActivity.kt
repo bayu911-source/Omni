@@ -1,63 +1,224 @@
 package com.omniagent.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.omniagent.app.domain.*
+import com.omniagent.app.data.ChatMemoryStore
+import com.omniagent.app.data.CloudChatClient
+import com.omniagent.app.domain.AgentEngine
+import com.omniagent.app.domain.ContextManager
+import com.omniagent.app.domain.ToolRequest
+import com.omniagent.app.domain.ToolRouter
+import kotlinx.coroutines.launch
+
+private data class UiMessage(val text: String, val fromUser: Boolean)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { OmniAgentScreen() }
+        val prefs = getSharedPreferences("omni_settings", MODE_PRIVATE)
+        val memory = ChatMemoryStore(applicationContext)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8AB4F8), secondary = Color(0xFF80CBC4))) {
+                OmniScreen(
+                    memory = memory,
+                    initialBaseUrl = prefs.getString("base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1",
+                    initialModel = prefs.getString("model", "gpt-4.1-mini") ?: "gpt-4.1-mini",
+                    saveSettings = { url, model -> prefs.edit().putString("base_url", url).putString("model", model).apply() },
+                    launchApp = { packageName ->
+                        val intent = packageManager.getLaunchIntentForPackage(packageName)
+                            ?: throw IllegalStateException("Aplikasi tidak ditemukan atau tidak dapat dibuka.")
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                    }
+                )
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OmniAgentScreen() {
-    var goal by remember { mutableStateOf("") }
-    var run by remember { mutableStateOf<RunSnapshot?>(null) }
-    val runner = remember { SequentialAgentRunner(emptyMap()) }
-    MaterialTheme {
-        Scaffold(topBar = { TopAppBar(title = { Text("OmniAgent 0.5.0") }) }) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Hybrid Android agent · bounded sequential runtime", style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(goal, { goal = it }, label = { Text("Tujuan tugas") }, modifier = Modifier.fillMaxWidth())
-                Button(onClick = {
-                    if (goal.isNotBlank()) {
-                        run = runner.advance(runner.createRun(
-                            id = System.currentTimeMillis().toString(), goal = goal,
-                            steps = listOf(
-                                PlannedStep("understand", "Pahami tujuan", "Validasi tujuan yang dimasukkan."),
-                                PlannedStep("decompose", "Pecah tugas", "Buat alur langkah yang dapat diperiksa."),
-                                PlannedStep("verify", "Verifikasi", "Tandai hasil rencana sebagai selesai.")
-                            )
-                        ))
-                    }
-                }, enabled = goal.isNotBlank()) { Text("Susun dan jalankan rencana") }
-                run?.let { snapshot ->
-                    Text("Status: ${snapshot.status}", style = MaterialTheme.typography.titleMedium)
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(snapshot.records) { record ->
-                            ElevatedCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(record.step.title, style = MaterialTheme.typography.titleSmall)
-                                    Text(record.step.description)
-                                    Text(record.status.name, style = MaterialTheme.typography.labelMedium)
-                                    record.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                                }
-                            }
+private fun OmniScreen(
+    memory: ChatMemoryStore,
+    initialBaseUrl: String,
+    initialModel: String,
+    saveSettings: (String, String) -> Unit,
+    launchApp: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val cloud = remember { CloudChatClient() }
+    val local = remember { AgentEngine() }
+    val contextManager = remember { ContextManager() }
+    val router = remember { ToolRouter() }
+    val messages = remember {
+        mutableStateListOf<UiMessage>().apply {
+            memory.latest(100).forEach { add(UiMessage(it.content, it.role == "user")) }
+            if (isEmpty()) add(UiMessage("Halo, saya OmniAgent. Riwayat percakapan disimpan lokal di perangkat.", false))
+        }
+    }
+    var input by remember { mutableStateOf("") }
+    var baseUrl by remember { mutableStateOf(initialBaseUrl) }
+    var model by remember { mutableStateOf(initialModel) }
+    var apiKey by remember { mutableStateOf("") }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<ToolRequest?>(null) }
+    var status by remember { mutableStateOf("Hybrid • offline") }
+    var activityLog by remember { mutableStateOf("Belum ada tindakan perangkat.") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    fun addMessage(text: String, fromUser: Boolean) {
+        messages.add(UiMessage(text, fromUser))
+        memory.append(if (fromUser) "user" else "assistant", text)
+    }
+
+    Scaffold(topBar = {
+        TopAppBar(title = {
+            Column {
+                Text("OmniAgent", fontWeight = FontWeight.Bold)
+                Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(activityLog, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, maxLines = 1)
+            }
+        }, actions = {
+            IconButton(onClick = {
+                memory.clear()
+                messages.clear()
+                addMessage("Percakapan baru dimulai.", false)
+            }) { Icon(Icons.Default.Add, contentDescription = "Percakapan baru") }
+            IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Default.Settings, contentDescription = "Pengaturan AI") }
+        })
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 14.dp)) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(messages) { msg ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (msg.fromUser) Arrangement.End else Arrangement.Start) {
+                        Surface(
+                            color = if (msg.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 340.dp)
+                        ) {
+                            Text(msg.text, Modifier.padding(13.dp), color = if (msg.fromUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
+                if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            }
+            errorText?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f),
+                    placeholder = { Text("Tulis pesan atau perintah…") }, maxLines = 4, enabled = !busy
+                )
+                FilledIconButton(onClick = {
+                    val prompt = input.trim()
+                    if (prompt.isNotEmpty() && !busy) {
+                        input = ""
+                        errorText = null
+                        addMessage(prompt, true)
+                        val tool = router.route(prompt)
+                        if (tool != null) {
+                            pending = tool
+                            status = "Menunggu persetujuan"
+                            activityLog = "WAITING_APPROVAL: ${tool.displayName}"
+                        } else {
+                            val context = contextManager.buildContext(memory.latest(100).dropLast(1))
+                            busy = true
+                            scope.launch {
+                                val fallback = local.localReply(prompt)
+                                try {
+                                    val answer = if (apiKey.isNotBlank()) {
+                                        cloud.complete(baseUrl, model, apiKey, prompt, context).also { status = "Cloud AI • tersambung" }
+                                    } else fallback ?: "AI cloud belum dikonfigurasi. Buka Pengaturan untuk menghubungkan endpoint model. Mode offline mendukung bantuan dan rencana dasar."
+                                    addMessage(answer, false)
+                                } catch (e: Exception) {
+                                    status = "Hybrid • cloud gagal"
+                                    addMessage(fallback ?: "Permintaan cloud gagal: ${e.message ?: "kesalahan tidak diketahui"}. Periksa endpoint, model, dan API key.", false)
+                                } finally { busy = false }
+                            }
+                        }
+                    }
+                }, enabled = input.isNotBlank() && !busy) { Icon(Icons.Default.Send, contentDescription = "Kirim") }
             }
         }
+    }
+
+    pending?.let { request ->
+        AlertDialog(
+            onDismissRequest = { activityLog = "BLOCKED: persetujuan dibatalkan"; status = "Hybrid • siap"; pending = null },
+            title = { Text("Konfirmasi tindakan") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Buka aplikasi ${request.displayName}?")
+                    Text(request.explanation, style = MaterialTheme.typography.bodySmall)
+                    Text("Tool: ${request.toolId}. Tidak ada tindakan sebelum Anda menyetujui.", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    try {
+                        launchApp(request.packageName)
+                        activityLog = "SUCCEEDED: ${request.displayName} dibuka"
+                        status = "Tool • berhasil"
+                        addMessage("Permintaan membuka aplikasi ${request.displayName} telah dikirim ke Android.", false)
+                    } catch (e: Exception) {
+                        activityLog = "FAILED: ${e.message}"
+                        addMessage("Tidak dapat membuka ${request.displayName}: ${e.message}", false)
+                    } finally { pending = null }
+                }) { Text("Setujui") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    activityLog = "BLOCKED: pengguna menolak"
+                    status = "Hybrid • siap"
+                    addMessage("Tindakan membuka ${request.displayName} dibatalkan.", false)
+                    pending = null
+                }) { Text("Tolak") }
+            }
+        )
+    }
+
+    if (settingsOpen) {
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = { Text("Pengaturan AI cloud") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(baseUrl, { baseUrl = it }, label = { Text("Base URL HTTPS") }, singleLine = true)
+                    OutlinedTextField(model, { model = it }, label = { Text("Model") }, singleLine = true)
+                    OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API key (session only)") }, singleLine = true)
+                    Text("API key hanya disimpan di memori sesi aplikasi dan tidak ditulis ke database atau preferensi.", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (baseUrl.startsWith("https://") && model.isNotBlank()) {
+                        saveSettings(baseUrl, model)
+                        status = if (apiKey.isBlank()) "Hybrid • offline" else "Hybrid • cloud siap"
+                        settingsOpen = false
+                    } else errorText = "Base URL wajib menggunakan HTTPS dan model tidak boleh kosong."
+                }) { Text("Simpan") }
+            },
+            dismissButton = { TextButton(onClick = { settingsOpen = false }) { Text("Tutup") } }
+        )
     }
 }
