@@ -2,6 +2,10 @@ package com.omniagent.app.domain
 
 data class ToolRequest(val toolId: String, val displayName: String, val packageName: String, val explanation: String)
 
+/**
+ * Maps only exact, explicitly supported app names to Android package IDs.
+ * Natural-language suffixes or additional instructions are rejected.
+ */
 class ToolRouter {
     private val apps = linkedMapOf(
         "google maps" to ("com.google.android.apps.maps" to "Google Maps"),
@@ -13,12 +17,20 @@ class ToolRouter {
         "camera" to ("com.android.camera" to "Camera"),
         "kamera" to ("com.android.camera" to "Camera")
     )
+
     fun route(prompt: String): ToolRequest? {
-        val q = prompt.trim().lowercase()
-        val prefix = listOf("buka aplikasi ", "buka app ", "jalankan aplikasi ").firstOrNull(q::startsWith) ?: return null
-        val requested = q.removePrefix(prefix).trim().removeSuffix(".")
-        val match = apps.entries.firstOrNull { requested == it.key || requested.contains(it.key) } ?: return null
-        return ToolRequest("open_app", match.value.second, match.value.first,
-            "Android akan diminta membuka ${match.value.second}. OmniAgent tidak membaca atau mengubah data aplikasi.")
+        val normalized = prompt.trim().lowercase().replace(Regex("\\s+"), " ")
+            .removeSuffix(".").trim()
+        val prefix = listOf("buka aplikasi ", "buka app ", "jalankan aplikasi ")
+            .firstOrNull(normalized::startsWith) ?: return null
+        val requested = normalized.removePrefix(prefix).trim()
+        if (requested.isBlank() || requested.any { !it.isLetter() && !it.isWhitespace() }) return null
+        val match = apps[requested] ?: return null
+        return ToolRequest(
+            "open_app",
+            match.second,
+            match.first,
+            "Android akan diminta membuka ${match.second}. OmniAgent tidak membaca atau mengubah data aplikasi."
+        )
     }
 }
