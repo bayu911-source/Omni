@@ -31,7 +31,12 @@ class CloudChatClient {
             .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         http.newCall(request).execute().use { response ->
-            parseResponse(response.code, response.body?.string())
+            val responseBody = response.body
+            val declaredLength = responseBody?.contentLength() ?: 0L
+            require(declaredLength <= MAX_RESPONSE_BYTES || declaredLength == -1L) {
+                "Respons cloud terlalu besar."
+            }
+            parseResponse(response.code, responseBody?.string())
         }
     }
 
