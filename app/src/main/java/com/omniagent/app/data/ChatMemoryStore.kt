@@ -13,21 +13,47 @@ class ChatMemoryStore(context: Context) : SQLiteOpenHelper(context, "omniagent_m
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX idx_messages_created_at ON messages(created_at DESC)")
     }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    /** Insert and retention pruning are one transaction so concurrent writes cannot expose partial retention. */
     fun append(role: String, content: String) {
-        require(role == "user" || role == "assistant")
+        require(role == "user" || role == "assistant") { "Unsupported message role." }
         if (content.isBlank()) return
-        writableDatabase.insertOrThrow("messages", null, ContentValues().apply {
-            put("role", role); put("content", content.take(20_000)); put("created_at", System.currentTimeMillis())
-        })
-        writableDatabase.execSQL("DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY id DESC LIMIT 500)")
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("messages", null, ContentValues().apply {
+                put("role", role)
+                put("content", content.take(MAX_CONTENT_LENGTH))
+                put("created_at", System.currentTimeMillis())
+            })
+            db.execSQL("DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY id DESC LIMIT $MAX_MESSAGES)")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
+
     fun latest(limit: Int = 100): List<StoredMessage> {
         val rows = mutableListOf<StoredMessage>()
-        readableDatabase.rawQuery("SELECT role,content,created_at FROM messages ORDER BY id DESC LIMIT ?", arrayOf(limit.coerceIn(1,500).toString())).use { c ->
-            while (c.moveToNext()) rows += StoredMessage(c.getString(0), c.getString(1), c.getLong(2))
+        readableDatabase.rawQuery(
+            "SELECT role,content,created_at FROM messages ORDER BY id DESC LIMIT ?",
+            arrayOf(limit.coerceIn(1, MAX_MESSAGES).toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                rows += StoredMessage(cursor.getString(0), cursor.getString(1), cursor.getLong(2))
+            }
         }
         return rows.asReversed()
     }
-    fun clear() { writableDatabase.delete("messages", null, null) }
+
+    fun clear() {
+        writableDatabase.delete("messages", null, null)
+    }
+
+    private companion object {
+        const val MAX_MESSAGES = 500
+        const val MAX_CONTENT_LENGTH = 20_000
+    }
 }
