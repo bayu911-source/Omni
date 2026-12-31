@@ -108,6 +108,33 @@ class AgentAuditStore(context: Context) :
         return rows.asReversed()
     }
 
+
+    @Synchronized
+    fun latestAll(limit: Int = 100): List<StoredAuditEvent> {
+        val rows = mutableListOf<StoredAuditEvent>()
+        readableDatabase.rawQuery(
+            """
+            SELECT run_id, sequence, event_type, step_id, detail, created_at
+            FROM agent_audit
+            ORDER BY id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.coerceIn(1, MAX_EVENTS).toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                rows += StoredAuditEvent(
+                    runId = cursor.getString(0),
+                    sequence = cursor.getLong(1),
+                    type = cursor.getString(2),
+                    stepId = if (cursor.isNull(3)) null else cursor.getString(3),
+                    detail = cursor.getString(4),
+                    createdAt = cursor.getLong(5)
+                )
+            }
+        }
+        return rows.asReversed()
+    }
+
     @Synchronized
     fun clearRun(runId: String) {
         require(runId.isNotBlank()) { "runId must not be blank." }
