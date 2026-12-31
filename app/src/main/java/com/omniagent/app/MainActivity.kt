@@ -35,6 +35,8 @@ import com.omniagent.app.domain.TaskPlan
 import com.omniagent.app.domain.TaskPlanner
 import com.omniagent.app.domain.ToolRequest
 import com.omniagent.app.domain.ToolRouter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private data class UiMessage(val text: String, val fromUser: Boolean)
@@ -96,6 +98,7 @@ private fun OmniScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     var clearHistoryOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var activeChatJob by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<ToolRequest?>(null) }
     var pendingToolRunId by remember { mutableStateOf<String?>(null) }
     var pendingPlan by remember { mutableStateOf<TaskPlan?>(null) }
@@ -111,6 +114,9 @@ private fun OmniScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 apiKey = ""
+                activeChatJob?.cancel()
+                activeChatJob = null
+                busy = false
                 if (status == "Cloud AI • tersambung" || status == "Hybrid • cloud siap") {
                     status = "Hybrid • offline"
                 }
@@ -204,17 +210,22 @@ private fun OmniScreen(
                         } else {
                             val context = contextManager.buildContext(memory.latest(100).dropLast(1))
                             busy = true
-                            scope.launch {
+                            activeChatJob = scope.launch {
                                 val fallback = local.localReply(prompt)
                                 try {
                                     val answer = if (apiKey.isNotBlank()) {
                                         cloud.complete(baseUrl, model, apiKey, prompt, context).also { status = "Cloud AI • tersambung" }
                                     } else fallback ?: "AI cloud belum dikonfigurasi. Buka Pengaturan untuk menghubungkan endpoint model. Mode offline mendukung bantuan dan rencana dasar."
                                     addMessage(answer, false)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
                                 } catch (e: Exception) {
                                     status = "Hybrid • cloud gagal"
                                     addMessage(fallback ?: "Permintaan cloud gagal. Periksa koneksi, endpoint, model, dan API key.", false)
-                                } finally { busy = false }
+                                } finally {
+                                    busy = false
+                                    activeChatJob = null
+                                }
                             }
                         }
                         }
