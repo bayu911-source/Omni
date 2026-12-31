@@ -31,18 +31,23 @@ class CloudChatClient {
             .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("Permintaan cloud gagal (HTTP ${response.code}). Periksa endpoint, model, dan kredensial.")
-            val responseBody = response.body ?: throw IllegalStateException("Respons cloud kosong.")
-            val declaredLength = responseBody.contentLength()
-            require(declaredLength <= MAX_RESPONSE_BYTES || declaredLength == -1L) {
-                "Respons cloud terlalu besar."
+            parseResponse(response.code, response.body?.string())
+        }
+    }
+
+    companion object {
+        private const val MAX_RESPONSE_BYTES = 1_048_576
+        private const val SYSTEM_PROMPT = "You are OmniAgent, a careful Android assistant. Never claim device actions occurred unless verified. Require explicit approval before consequential actions. Never request secrets in chat. Reply in the user's language."
+
+        internal fun parseResponse(statusCode: Int, body: String?): String {
+            if (statusCode !in 200..299) {
+                throw IllegalStateException("Permintaan cloud gagal (HTTP $statusCode). Periksa endpoint, model, dan kredensial.")
             }
-            val text = responseBody.string()
-            require(text.isNotBlank() && text.length <= MAX_RESPONSE_BYTES) {
+            require(!body.isNullOrBlank() && body.length <= MAX_RESPONSE_BYTES) {
                 "Respons cloud kosong atau terlalu besar."
             }
             val content = try {
-                JSONObject(text)
+                JSONObject(body)
                     .getJSONArray("choices")
                     .optJSONObject(0)
                     ?.getJSONObject("message")
@@ -53,13 +58,8 @@ class CloudChatClient {
                 throw IllegalStateException("Format respons cloud tidak valid.")
             }
             require(content.isNotBlank()) { "Model cloud mengembalikan jawaban kosong." }
-            content
+            return content
         }
-    }
-
-    companion object {
-        private const val MAX_RESPONSE_BYTES = 1_048_576
-        private const val SYSTEM_PROMPT = "You are OmniAgent, a careful Android assistant. Never claim device actions occurred unless verified. Require explicit approval before consequential actions. Never request secrets in chat. Reply in the user's language."
 
         internal fun validateEndpoint(baseUrl: String): String {
             require(baseUrl.length <= 2048) { "Endpoint terlalu panjang." }
