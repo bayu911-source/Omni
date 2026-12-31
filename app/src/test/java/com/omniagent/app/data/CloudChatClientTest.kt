@@ -1,5 +1,6 @@
 package com.omniagent.app.data
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -66,7 +67,7 @@ class CloudChatClientTest {
         val recordingCall = RecordingCall(request)
         val client = CloudChatClient(Call.Factory { recordingCall })
 
-        val job = launch {
+        val job = launch(Dispatchers.Default) {
             client.complete("https://api.example.com/v1", "test-model", "test-key", "Halo", emptyList())
         }
         assertTrue("HTTP call should be enqueued", recordingCall.enqueued.await(2, TimeUnit.SECONDS))
