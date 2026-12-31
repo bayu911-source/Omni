@@ -1,28 +1,28 @@
 # OmniAgent Android
 
-OmniAgent is a Kotlin and Jetpack Compose Android agent foundation. Version 0.5.0 introduces a bounded sequential task runtime with explicit approval gates.
+Kotlin + Jetpack Compose hybrid AI assistant for Android.
 
-## v0.5.0
+## v0.6.0 integration
 
-- Sequential workflow state machine with run and step status tracking.
-- Approval-gated steps pause before invoking handlers.
-- Rejected approvals cancel the run without executing protected handlers.
-- Unknown tools fail closed; retries are bounded to 1–3 attempts.
-- Enforces unique step identifiers and a configurable maximum step count.
-- Unit tests cover sequencing, approval, rejection, unknown tools, and plan limits.
-- GitHub Actions runs unit tests and builds a debug APK.
-
-This is a constrained execution framework, not unrestricted autonomy. Only explicitly registered handlers can execute. Do not register payment, messaging, deletion, shell/root, or arbitrary UI automation without additional security review and explicit consent controls.
+- Restores hybrid chat UI with local offline fallback and OpenAI-compatible HTTPS chat completions.
+- Stores conversation history locally in SQLite (last 500 messages); API keys are session-only and never persisted.
+- Bounds model context to a recent conversation window.
+- Restores an explicit-approval flow for opening a small allowlist of Android apps.
+- Keeps the bounded sequential workflow engine, including retry-before-advance behavior.
+- Adds Android CI for unit tests and debug APK assembly.
 
 ## Build
 
-Requires JDK 17, Android SDK Platform 35, and Gradle 8.9.
+Requires JDK 17, Android SDK Platform 35 and Gradle 8.9 or compatible.
 
 ```bash
 gradle :app:testDebugUnitTest
 gradle :app:assembleDebug
 ```
 
-Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
+## Security and limitations
 
-Production work remains: device testing, authenticated backend proxy for cloud model credentials, release signing, privacy/security review, and crash reporting.
+- The cloud API key remains in app memory for the current process/session only. For production, use an authenticated backend proxy or Android Keystore-backed secret handling.
+- Device actions are limited to explicit app launches and require confirmation. No root, shell, accessibility automation, message sending, payments, or file deletion is enabled.
+- The sequential runner executes only explicitly registered handlers; the chat UI does not expose arbitrary tool execution.
+- Local Android SDK build and physical-device testing must pass in CI/device environments before a production release.
