@@ -142,9 +142,8 @@ private fun OmniScreen(
                         val normalizedPrompt = prompt.trim()
                         if (normalizedPrompt.startsWith("rencanakan ", ignoreCase = true) ||
                             normalizedPrompt.startsWith("buat rencana ", ignoreCase = true)) {
-                            val goal = normalizedPrompt.substringAfter(' ').let {
-                                if (it.startsWith("rencana ", ignoreCase = true)) it.removePrefix("rencana ").trim() else it
-                            }
+                            val goal = Regex("(?i)^(?:rencanakan|buat\\s+rencana)\\s+")
+                                .replaceFirst(normalizedPrompt, "").trim()
                             runCatching { planner.plan(goal) }
                                 .onSuccess {
                                     pendingPlan = it
