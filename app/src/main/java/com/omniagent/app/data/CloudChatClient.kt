@@ -32,11 +32,17 @@ class CloudChatClient {
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         http.newCall(request).execute().use { response ->
             val responseBody = response.body
-            val declaredLength = responseBody?.contentLength() ?: 0L
-            require(declaredLength <= MAX_RESPONSE_BYTES || declaredLength == -1L) {
-                "Respons cloud terlalu besar."
+            val responseText = if (responseBody == null) {
+                null
+            } else {
+                val source = responseBody.source()
+                source.request(MAX_RESPONSE_BYTES.toLong() + 1L)
+                require(source.buffer.size <= MAX_RESPONSE_BYTES) {
+                    "Respons cloud terlalu besar."
+                }
+                source.buffer.clone().readString(Charsets.UTF_8)
             }
-            parseResponse(response.code, responseBody?.string())
+            parseResponse(response.code, responseText)
         }
     }
 
