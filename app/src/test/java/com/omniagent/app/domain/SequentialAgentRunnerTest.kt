@@ -41,6 +41,23 @@ class SequentialAgentRunnerTest {
         assertEquals(1, result.records.single().attempts)
     }
 
+    @Test fun retriesFailedStepBeforeMovingToNextStep() {
+        var calls = 0
+        val runner = SequentialAgentRunner(mapOf("flaky" to SafeStepHandler {
+            calls++
+            if (calls == 1) error("temporary")
+            "recovered"
+        }))
+        val result = runner.advance(runner.createRun("retry", "goal", listOf(
+            PlannedStep("flaky-step", "Flaky", "", "flaky", maxAttempts = 2),
+            PlannedStep("next", "Next", "")
+        )))
+        assertEquals(RunStatus.COMPLETED, result.status)
+        assertEquals(2, calls)
+        assertEquals(2, result.records.first().attempts)
+        assertEquals(StepStatus.SUCCEEDED, result.records.first().status)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsOversizedPlans() {
         SequentialAgentRunner(emptyMap(), 1).createRun("e", "goal", listOf(PlannedStep("1", "one", ""), PlannedStep("2", "two", "")))
