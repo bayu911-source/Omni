@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,9 +20,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.omniagent.app.data.AgentAuditStore
 import com.omniagent.app.data.ChatMemoryStore
 import com.omniagent.app.data.CloudChatClient
 import com.omniagent.app.domain.AgentEngine
+import com.omniagent.app.domain.AuditEvent
+import com.omniagent.app.domain.SequentialAgentRunner
 import com.omniagent.app.domain.ContextManager
 import com.omniagent.app.domain.TaskPlan
 import com.omniagent.app.domain.TaskPlanner
@@ -36,10 +40,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("omni_settings", MODE_PRIVATE)
         val memory = ChatMemoryStore(applicationContext)
+        val auditStore = AgentAuditStore(applicationContext)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8AB4F8), secondary = Color(0xFF80CBC4))) {
                 OmniScreen(
                     memory = memory,
+                    auditStore = auditStore,
                     initialBaseUrl = prefs.getString("base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1",
                     initialModel = prefs.getString("model", "gpt-4.1-mini") ?: "gpt-4.1-mini",
                     saveSettings = { url, model -> prefs.edit().putString("base_url", url).putString("model", model).apply() },
@@ -59,6 +65,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun OmniScreen(
     memory: ChatMemoryStore,
+    auditStore: AgentAuditStore,
     initialBaseUrl: String,
     initialModel: String,
     saveSettings: (String, String) -> Unit,
@@ -70,6 +77,7 @@ private fun OmniScreen(
     val contextManager = remember { ContextManager() }
     val router = remember { ToolRouter() }
     val planner = remember { TaskPlanner() }
+    val runner = remember { SequentialAgentRunner(emptyMap()) }
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
             memory.latest(100).forEach { add(UiMessage(it.content, it.role == "user")) }
@@ -84,6 +92,9 @@ private fun OmniScreen(
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ToolRequest?>(null) }
     var pendingPlan by remember { mutableStateOf<TaskPlan?>(null) }
+    var pendingPlanRunId by remember { mutableStateOf<String?>(null) }
+    var auditOpen by remember { mutableStateOf(false) }
+    var auditText by remember { mutableStateOf("Belum ada riwayat audit.") }
     var status by remember { mutableStateOf("Hybrid • offline") }
     var activityLog by remember { mutableStateOf("Belum ada tindakan perangkat.") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -106,6 +117,12 @@ private fun OmniScreen(
                 messages.clear()
                 addMessage("Percakapan baru dimulai.", false)
             }) { Icon(Icons.Default.Add, contentDescription = "Percakapan baru") }
+            IconButton(onClick = {
+                auditText = auditStore.latestAll(100).takeIf { it.isNotEmpty() }?.joinToString("\\n") {
+                    "${it.type} • run ${it.runId} • ${it.detail}"
+                } ?: "Belum ada riwayat audit."
+                auditOpen = true
+            }) { Icon(Icons.Default.History, contentDescription = "Riwayat audit") }
             IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Default.Settings, contentDescription = "Pengaturan AI") }
         })
     }) { padding ->
@@ -147,6 +164,10 @@ private fun OmniScreen(
                             runCatching { planner.plan(goal) }
                                 .onSuccess {
                                     pendingPlan = it
+                                    val runId = "plan-${System.currentTimeMillis()}"
+                                    pendingPlanRunId = runId
+                                    val snapshot = runner.createRun(runId, it.goal, it.steps)
+                                    snapshot.audit.forEach { event -> auditStore.append(runId, event) }
                                     status = "Rencana menunggu tinjauan"
                                     activityLog = "PLAN_REVIEW: ${it.steps.size} langkah"
                                 }
@@ -183,9 +204,13 @@ private fun OmniScreen(
     pendingPlan?.let { plan ->
         AlertDialog(
             onDismissRequest = {
+                pendingPlanRunId?.let { runId ->
+                    auditStore.append(runId, AuditEvent(2, "PLAN_REJECTED", detail = "Review dialog dismissed without approval."))
+                }
                 activityLog = "PLAN_REJECTED: ditutup tanpa persetujuan"
                 status = "Hybrid • siap"
                 pendingPlan = null
+                pendingPlanRunId = null
             },
             title = { Text("Tinjau rencana tugas") },
             text = {
@@ -199,18 +224,26 @@ private fun OmniScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    pendingPlanRunId?.let { runId ->
+                        auditStore.append(runId, AuditEvent(2, "PLAN_APPROVED", detail = "User approved the plan for review only; no steps executed."))
+                    }
                     addMessage("Rencana disetujui untuk ditinjau. Belum ada tindakan yang dijalankan.\\n\\n${plan.render()}", false)
                     activityLog = "PLAN_APPROVED: ${plan.steps.size} langkah"
                     status = "Hybrid • siap"
                     pendingPlan = null
+                    pendingPlanRunId = null
                 }) { Text("Setujui rencana") }
             },
             dismissButton = {
                 TextButton(onClick = {
+                    pendingPlanRunId?.let { runId ->
+                        auditStore.append(runId, AuditEvent(2, "PLAN_REJECTED", detail = "User rejected the plan."))
+                    }
                     addMessage("Rencana tugas dibatalkan.", false)
                     activityLog = "PLAN_REJECTED: pengguna menolak"
                     status = "Hybrid • siap"
                     pendingPlan = null
+                    pendingPlanRunId = null
                 }) { Text("Tolak") }
             }
         )
@@ -247,6 +280,37 @@ private fun OmniScreen(
                     addMessage("Tindakan membuka ${request.displayName} dibatalkan.", false)
                     pending = null
                 }) { Text("Tolak") }
+            }
+        )
+    }
+
+
+    if (auditOpen) {
+        AlertDialog(
+            onDismissRequest = { auditOpen = false },
+            title = { Text("Riwayat audit lokal") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Catatan lokal, maksimal 100 entri ditampilkan. Persetujuan rencana tidak menjalankan langkah atau tindakan perangkat.",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        LazyColumn(contentPadding = PaddingValues(12.dp)) {
+                            items(auditText.split("\\n")) { line ->
+                                Text(line, style = MaterialTheme.typography.bodySmall)
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { auditOpen = false }) { Text("Tutup") }
             }
         )
     }
