@@ -1,21 +1,25 @@
 package com.omniagent.app.data
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URI
+import kotlin.coroutines.resumeWith
 import java.util.concurrent.TimeUnit
 
 class CloudChatClient {
     private val http = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS).callTimeout(75, TimeUnit.SECONDS).build()
 
-    suspend fun complete(baseUrl: String, model: String, apiKey: String, prompt: String, context: List<Pair<String, String>>): String = withContext(Dispatchers.IO) {
+    suspend fun complete(baseUrl: String, model: String, apiKey: String, prompt: String, context: List<Pair<String, String>>): String {
         val endpoint = validateEndpoint(baseUrl)
         require(model.isNotBlank() && model.length <= 128) { "Nama model harus berisi 1–128 karakter." }
         require(apiKey.isNotBlank() && apiKey.length <= 512) { "API key tidak valid." }
@@ -30,20 +34,36 @@ class CloudChatClient {
         val request = Request.Builder().url(endpoint + "/chat/completions")
             .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) parseResponse(response.code, null)
-            val responseBody = response.body
-            val responseText = if (responseBody == null) {
-                null
-            } else {
-                val source = responseBody.source()
-                source.request(MAX_RESPONSE_BYTES.toLong() + 1L)
-                require(source.buffer.size <= MAX_RESPONSE_BYTES) {
-                    "Respons cloud terlalu besar."
+
+        return suspendCancellableCoroutine { continuation ->
+            val call = http.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
                 }
-                source.buffer.clone().readString(Charsets.UTF_8)
-            }
-            parseResponse(response.code, responseText)
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use {
+                            if (!it.isSuccessful) parseResponse(it.code, null)
+                            val responseBody = it.body
+                            val responseText = if (responseBody == null) {
+                                null
+                            } else {
+                                val source = responseBody.source()
+                                source.request(MAX_RESPONSE_BYTES.toLong() + 1L)
+                                require(source.buffer.size <= MAX_RESPONSE_BYTES) {
+                                    "Respons cloud terlalu besar."
+                                }
+                                source.buffer.clone().readString(Charsets.UTF_8)
+                            }
+                            parseResponse(it.code, responseText)
+                        }
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
         }
     }
 
