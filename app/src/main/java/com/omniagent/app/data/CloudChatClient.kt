@@ -31,6 +31,7 @@ class CloudChatClient {
             .header("Authorization", "Bearer $apiKey").header("Content-Type", "application/json")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) parseResponse(response.code, null)
             val responseBody = response.body
             val responseText = if (responseBody == null) {
                 null
