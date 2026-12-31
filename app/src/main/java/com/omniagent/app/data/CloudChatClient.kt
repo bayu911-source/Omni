@@ -32,12 +32,33 @@ class CloudChatClient {
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("Permintaan cloud gagal (HTTP ${response.code}). Periksa endpoint, model, dan kredensial.")
-            val text = response.body?.string().orEmpty()
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
+            val responseBody = response.body ?: throw IllegalStateException("Respons cloud kosong.")
+            val declaredLength = responseBody.contentLength()
+            require(declaredLength <= MAX_RESPONSE_BYTES || declaredLength == -1L) {
+                "Respons cloud terlalu besar."
+            }
+            val text = responseBody.string()
+            require(text.isNotBlank() && text.length <= MAX_RESPONSE_BYTES) {
+                "Respons cloud kosong atau terlalu besar."
+            }
+            val content = try {
+                JSONObject(text)
+                    .getJSONArray("choices")
+                    .optJSONObject(0)
+                    ?.getJSONObject("message")
+                    ?.optString("content")
+                    .orEmpty()
+                    .trim()
+            } catch (_: Exception) {
+                throw IllegalStateException("Format respons cloud tidak valid.")
+            }
+            require(content.isNotBlank()) { "Model cloud mengembalikan jawaban kosong." }
+            content
         }
     }
 
     companion object {
+        private const val MAX_RESPONSE_BYTES = 1_048_576
         private const val SYSTEM_PROMPT = "You are OmniAgent, a careful Android assistant. Never claim device actions occurred unless verified. Require explicit approval before consequential actions. Never request secrets in chat. Reply in the user's language."
 
         internal fun validateEndpoint(baseUrl: String): String {
