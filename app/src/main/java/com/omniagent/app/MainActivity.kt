@@ -23,6 +23,8 @@ import com.omniagent.app.data.ChatMemoryStore
 import com.omniagent.app.data.CloudChatClient
 import com.omniagent.app.domain.AgentEngine
 import com.omniagent.app.domain.ContextManager
+import com.omniagent.app.domain.TaskPlan
+import com.omniagent.app.domain.TaskPlanner
 import com.omniagent.app.domain.ToolRequest
 import com.omniagent.app.domain.ToolRouter
 import kotlinx.coroutines.launch
@@ -67,6 +69,7 @@ private fun OmniScreen(
     val local = remember { AgentEngine() }
     val contextManager = remember { ContextManager() }
     val router = remember { ToolRouter() }
+    val planner = remember { TaskPlanner() }
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
             memory.latest(100).forEach { add(UiMessage(it.content, it.role == "user")) }
@@ -80,6 +83,7 @@ private fun OmniScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ToolRequest?>(null) }
+    var pendingPlan by remember { mutableStateOf<TaskPlan?>(null) }
     var status by remember { mutableStateOf("Hybrid • offline") }
     var activityLog by remember { mutableStateOf("Belum ada tindakan perangkat.") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -135,6 +139,20 @@ private fun OmniScreen(
                         input = ""
                         errorText = null
                         addMessage(prompt, true)
+                        val normalizedPrompt = prompt.trim()
+                        if (normalizedPrompt.startsWith("rencanakan ", ignoreCase = true) ||
+                            normalizedPrompt.startsWith("buat rencana ", ignoreCase = true)) {
+                            val goal = normalizedPrompt.substringAfter(' ').let {
+                                if (it.startsWith("rencana ", ignoreCase = true)) it.removePrefix("rencana ").trim() else it
+                            }
+                            runCatching { planner.plan(goal) }
+                                .onSuccess {
+                                    pendingPlan = it
+                                    status = "Rencana menunggu tinjauan"
+                                    activityLog = "PLAN_REVIEW: ${it.steps.size} langkah"
+                                }
+                                .onFailure { addMessage("Tidak dapat menyusun rencana: ${it.message}", false) }
+                        } else {
                         val tool = router.route(prompt)
                         if (tool != null) {
                             pending = tool
@@ -156,10 +174,47 @@ private fun OmniScreen(
                                 } finally { busy = false }
                             }
                         }
+                        }
                     }
                 }, enabled = input.isNotBlank() && !busy) { Icon(Icons.Default.Send, contentDescription = "Kirim") }
             }
         }
+    }
+
+    pendingPlan?.let { plan ->
+        AlertDialog(
+            onDismissRequest = {
+                activityLog = "PLAN_REJECTED: ditutup tanpa persetujuan"
+                status = "Hybrid • siap"
+                pendingPlan = null
+            },
+            title = { Text("Tinjau rencana tugas") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(plan.render(), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Persetujuan ini hanya menyimpan rencana dalam percakapan. Tidak ada tindakan perangkat atau layanan eksternal yang dijalankan.",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    addMessage("Rencana disetujui untuk ditinjau. Belum ada tindakan yang dijalankan.\\n\\n${plan.render()}", false)
+                    activityLog = "PLAN_APPROVED: ${plan.steps.size} langkah"
+                    status = "Hybrid • siap"
+                    pendingPlan = null
+                }) { Text("Setujui rencana") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    addMessage("Rencana tugas dibatalkan.", false)
+                    activityLog = "PLAN_REJECTED: pengguna menolak"
+                    status = "Hybrid • siap"
+                    pendingPlan = null
+                }) { Text("Tolak") }
+            }
+        )
     }
 
     pending?.let { request ->
