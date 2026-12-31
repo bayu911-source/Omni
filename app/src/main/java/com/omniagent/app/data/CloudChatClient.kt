@@ -12,7 +12,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
-import kotlin.coroutines.resumeWith
 import java.util.concurrent.TimeUnit
 
 class CloudChatClient {
