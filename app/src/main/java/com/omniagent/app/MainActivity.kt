@@ -213,7 +213,7 @@ private fun OmniScreen(
                                     addMessage(answer, false)
                                 } catch (e: Exception) {
                                     status = "Hybrid • cloud gagal"
-                                    addMessage(fallback ?: "Permintaan cloud gagal: ${e.message ?: "kesalahan tidak diketahui"}. Periksa endpoint, model, dan API key.", false)
+                                    addMessage(fallback ?: "Permintaan cloud gagal. Periksa koneksi, endpoint, model, dan API key.", false)
                                 } finally { busy = false }
                             }
                         }
