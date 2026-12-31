@@ -22,13 +22,21 @@ data class StepRecord(
     val error: String? = null
 )
 
+data class AuditEvent(
+    val sequence: Long,
+    val type: String,
+    val stepId: String? = null,
+    val detail: String
+)
+
 data class RunSnapshot(
     val id: String,
     val goal: String,
     val status: RunStatus,
     val records: List<StepRecord>,
     val activeStepId: String? = null,
-    val revision: Long = 0
+    val revision: Long = 0,
+    val audit: List<AuditEvent> = emptyList()
 )
 
 fun interface SafeStepHandler { fun execute(step: PlannedStep): String }
@@ -46,6 +54,7 @@ class SequentialAgentRunner(
         require(steps.size <= maxSteps) { "Plan exceeds safe step limit." }
         require(steps.map { it.id }.distinct().size == steps.size) { "Step IDs must be unique." }
         return RunSnapshot(id, goal, RunStatus.READY, steps.map(::StepRecord))
+            .event("RUN_CREATED", detail = "Created run with ${steps.size} steps.")
     }
 
     fun advance(snapshot: RunSnapshot): RunSnapshot {
@@ -54,18 +63,23 @@ class SequentialAgentRunner(
         while (true) {
             val index = current.records.indexOfFirst { it.status != StepStatus.SUCCEEDED && it.status != StepStatus.SKIPPED }
             if (index < 0) return current.copy(status = RunStatus.COMPLETED, activeStepId = null, revision = current.revision + 1)
+                .event("RUN_COMPLETED", detail = "All steps reached a terminal successful or skipped state.")
             val record = current.records[index]
             if (record.status == StepStatus.FAILED && record.attempts >= record.step.maxAttempts)
                 return current.copy(status = RunStatus.FAILED, activeStepId = record.step.id, revision = current.revision + 1)
+                    .event("RUN_FAILED", record.step.id, "Retry limit reached.")
             if (record.step.requiresApproval) {
-                if (record.status == StepStatus.WAITING_APPROVAL) return current.copy(status = RunStatus.WAITING_APPROVAL, activeStepId = record.step.id)
+                if (record.status == StepStatus.WAITING_APPROVAL)
+                    return current.copy(status = RunStatus.WAITING_APPROVAL, activeStepId = record.step.id)
                 return current.replace(index, record.copy(status = StepStatus.WAITING_APPROVAL), RunStatus.WAITING_APPROVAL)
+                    .event("APPROVAL_REQUIRED", record.step.id, "Waiting for explicit user approval.")
             }
             current = executeAt(current, index)
             val after = current.records[index]
             if (after.status == StepStatus.FAILED && after.attempts >= after.step.maxAttempts)
                 return current.copy(status = RunStatus.FAILED, activeStepId = after.step.id)
-            // Failed but retryable: the next loop retries this same step before advancing.
+                    .event("RUN_FAILED", after.step.id, "Retry limit reached.")
+            // Failed but retryable: retry this same step before advancing.
         }
     }
 
@@ -76,29 +90,50 @@ class SequentialAgentRunner(
         require(snapshot.status == RunStatus.WAITING_APPROVAL && record.status == StepStatus.WAITING_APPROVAL) {
             "Step is not awaiting approval."
         }
-        if (!approved) return snapshot.replace(index, record.copy(status = StepStatus.SKIPPED, output = "Rejected by user."), RunStatus.CANCELLED)
+        if (!approved) return snapshot.replace(index,
+            record.copy(status = StepStatus.SKIPPED, output = "Rejected by user."), RunStatus.CANCELLED)
+            .event("APPROVAL_REJECTED", stepId, "User rejected the step; run cancelled.")
         val ready = record.copy(step = record.step.copy(requiresApproval = false), status = StepStatus.PENDING)
-        return advance(snapshot.replace(index, ready, RunStatus.RUNNING))
+        return advance(snapshot.replace(index, ready, RunStatus.RUNNING)
+            .event("APPROVAL_GRANTED", stepId, "User approved the step."))
     }
 
     fun cancel(snapshot: RunSnapshot): RunSnapshot =
         if (snapshot.status in setOf(RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED)) snapshot
         else snapshot.copy(status = RunStatus.CANCELLED, revision = snapshot.revision + 1)
+            .event("RUN_CANCELLED", snapshot.activeStepId, "Run cancelled.")
 
     private fun executeAt(snapshot: RunSnapshot, index: Int): RunSnapshot {
         val record = snapshot.records[index]
         val tool = record.step.toolId
-        if (tool == null) return snapshot.replace(index, record.copy(status = StepStatus.SUCCEEDED, output = "Planning step completed."), RunStatus.RUNNING)
-        val handler = handlers[tool] ?: return snapshot.replace(index,
+        if (tool == null) return snapshot.replace(index,
+            record.copy(status = StepStatus.SUCCEEDED, output = "Planning step completed."), RunStatus.RUNNING)
+            .event("STEP_COMPLETED", record.step.id, "Planning-only step completed.")
+        val handler = handlers[tool]
+        if (handler == null) return snapshot.replace(index,
             record.copy(status = StepStatus.FAILED, attempts = record.attempts + 1, error = "Unregistered tool: $tool"), RunStatus.RUNNING)
+            .event("TOOL_REJECTED", record.step.id, "Unregistered tool: $tool")
         return try {
-            snapshot.replace(index, record.copy(status = StepStatus.SUCCEEDED, attempts = record.attempts + 1, output = handler.execute(record.step), error = null), RunStatus.RUNNING)
+            snapshot.replace(index,
+                record.copy(status = StepStatus.SUCCEEDED, attempts = record.attempts + 1,
+                    output = handler.execute(record.step), error = null), RunStatus.RUNNING)
+                .event("STEP_SUCCEEDED", record.step.id, "Registered handler completed.")
         } catch (error: Exception) {
-            snapshot.replace(index, record.copy(status = StepStatus.FAILED, attempts = record.attempts + 1, error = error.message ?: "Execution failed"), RunStatus.RUNNING)
+            snapshot.replace(index,
+                record.copy(status = StepStatus.FAILED, attempts = record.attempts + 1,
+                    error = error.message ?: "Execution failed"), RunStatus.RUNNING)
+                .event("STEP_FAILED", record.step.id, error.message ?: "Execution failed")
         }
     }
 
     private fun RunSnapshot.replace(index: Int, record: StepRecord, status: RunStatus): RunSnapshot =
         copy(records = records.toMutableList().also { it[index] = record }, status = status,
             activeStepId = record.step.id, revision = revision + 1)
+
+    private fun RunSnapshot.event(type: String, stepId: String? = null, detail: String): RunSnapshot {
+        val next = (audit.lastOrNull()?.sequence ?: 0L) + 1L
+        return copy(audit = (audit + AuditEvent(next, type, stepId, detail)).takeLast(MAX_AUDIT_EVENTS))
+    }
+
+    private companion object { const val MAX_AUDIT_EVENTS = 100 }
 }
