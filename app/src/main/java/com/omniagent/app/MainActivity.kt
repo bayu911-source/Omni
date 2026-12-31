@@ -91,6 +91,7 @@ private fun OmniScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ToolRequest?>(null) }
+    var pendingToolRunId by remember { mutableStateOf<String?>(null) }
     var pendingPlan by remember { mutableStateOf<TaskPlan?>(null) }
     var pendingPlanRunId by remember { mutableStateOf<String?>(null) }
     var auditOpen by remember { mutableStateOf(false) }
@@ -175,6 +176,10 @@ private fun OmniScreen(
                         } else {
                         val tool = router.route(prompt)
                         if (tool != null) {
+                            val runId = "tool-${System.currentTimeMillis()}"
+                            pendingToolRunId = runId
+                            auditStore.append(runId, AuditEvent(1, "RUN_CREATED", detail = "App launch requested: ${tool.displayName}."))
+                            auditStore.append(runId, AuditEvent(2, "APPROVAL_REQUIRED", detail = "Waiting for user approval to open ${tool.displayName}."))
                             pending = tool
                             status = "Menunggu persetujuan"
                             activityLog = "WAITING_APPROVAL: ${tool.displayName}"
@@ -251,7 +256,15 @@ private fun OmniScreen(
 
     pending?.let { request ->
         AlertDialog(
-            onDismissRequest = { activityLog = "BLOCKED: persetujuan dibatalkan"; status = "Hybrid • siap"; pending = null },
+            onDismissRequest = {
+                pendingToolRunId?.let { runId ->
+                    auditStore.append(runId, AuditEvent(3, "APPROVAL_REJECTED", detail = "Approval dialog dismissed; app was not opened."))
+                }
+                activityLog = "BLOCKED: persetujuan dibatalkan"
+                status = "Hybrid • siap"
+                pending = null
+                pendingToolRunId = null
+            },
             title = { Text("Konfirmasi tindakan") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -262,23 +275,34 @@ private fun OmniScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    val runId = pendingToolRunId
                     try {
+                        runId?.let { auditStore.append(it, AuditEvent(3, "APPROVAL_GRANTED", detail = "User approved opening ${request.displayName}.")) }
                         launchApp(request.packageName)
+                        runId?.let { auditStore.append(it, AuditEvent(4, "STEP_SUCCEEDED", detail = "Android launch request submitted for ${request.displayName}.")) }
                         activityLog = "SUCCEEDED: ${request.displayName} dibuka"
                         status = "Tool • berhasil"
                         addMessage("Permintaan membuka aplikasi ${request.displayName} telah dikirim ke Android.", false)
                     } catch (e: Exception) {
+                        runId?.let { auditStore.append(it, AuditEvent(4, "STEP_FAILED", detail = "Android could not launch ${request.displayName}.")) }
                         activityLog = "FAILED: ${e.message}"
                         addMessage("Tidak dapat membuka ${request.displayName}: ${e.message}", false)
-                    } finally { pending = null }
+                    } finally {
+                        pending = null
+                        pendingToolRunId = null
+                    }
                 }) { Text("Setujui") }
             },
             dismissButton = {
                 TextButton(onClick = {
+                    pendingToolRunId?.let { runId ->
+                        auditStore.append(runId, AuditEvent(3, "APPROVAL_REJECTED", detail = "User rejected opening ${request.displayName}; app was not opened."))
+                    }
                     activityLog = "BLOCKED: pengguna menolak"
                     status = "Hybrid • siap"
                     addMessage("Tindakan membuka ${request.displayName} dibatalkan.", false)
                     pending = null
+                    pendingToolRunId = null
                 }) { Text("Tolak") }
             }
         )
