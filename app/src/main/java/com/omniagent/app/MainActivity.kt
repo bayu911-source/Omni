@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OmniAgentScreen() {
     var goal by remember { mutableStateOf("") }
