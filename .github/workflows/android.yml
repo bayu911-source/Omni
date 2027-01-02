@@ -36,7 +36,27 @@ jobs:
           ram-size: 2048M
           heap-size: 512M
           emulator-boot-timeout: 900
-          script: gradle :app:connectedDebugAndroidTest --no-daemon
+          script: |
+            set +e
+            gradle :app:connectedDebugAndroidTest --no-daemon
+            test_exit_code=$?
+            adb logcat -d -b all > "$RUNNER_TEMP/android-instrumentation-logcat.txt" || true
+            adb shell dumpsys activity instrumentation > "$RUNNER_TEMP/android-instrumentation-dumpsys.txt" 2>&1 || true
+            adb shell ps -A > "$RUNNER_TEMP/android-instrumentation-processes.txt" 2>&1 || true
+            exit "$test_exit_code"
+      - name: Upload Android instrumentation diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-instrumentation-diagnostics
+          path: |
+            ${{ runner.temp }}/android-instrumentation-logcat.txt
+            ${{ runner.temp }}/android-instrumentation-dumpsys.txt
+            ${{ runner.temp }}/android-instrumentation-processes.txt
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Build debug APK
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
