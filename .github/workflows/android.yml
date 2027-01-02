@@ -3,7 +3,7 @@ on:
   push:
     branches: [main, develop, 'feature/**']
   pull_request:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,14 +17,55 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Install Android SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Unit tests
         run: gradle :app:testDebugUnitTest --no-daemon
+      - name: Android SQLite instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
+        with:
+          api-level: 35
+          arch: x86_64
+          ram-size: 2048M
+          heap-size: 512M
+          emulator-boot-timeout: 900
+          script: >-
+            bash -c 'set +e;
+            DIAGNOSTICS_DIR="$PWD/android-instrumentation-diagnostics";
+            mkdir -p "$DIAGNOSTICS_DIR";
+            adb -s emulator-5554 wait-for-device;
+            adb -s emulator-5554 logcat -c;
+            adb -s emulator-5554 logcat -b all -v threadtime > "$DIAGNOSTICS_DIR/logcat-live.txt" 2>&1 &
+            LOGCAT_PID=$!;
+            gradle :app:connectedDebugAndroidTest --no-daemon;
+            test_exit_code=$?;
+            adb -s emulator-5554 logcat -d -b all -v threadtime > "$DIAGNOSTICS_DIR/logcat-final.txt" 2>&1 || true;
+            adb -s emulator-5554 shell dumpsys activity instrumentation > "$DIAGNOSTICS_DIR/instrumentation.txt" 2>&1 || true;
+            adb -s emulator-5554 shell ps -A > "$DIAGNOSTICS_DIR/processes.txt" 2>&1 || true;
+            adb devices -l > "$DIAGNOSTICS_DIR/adb-devices.txt" 2>&1 || true;
+            kill "$LOGCAT_PID" 2>/dev/null || true;
+            wait "$LOGCAT_PID" 2>/dev/null || true;
+            exit "$test_exit_code"'
+      - name: Upload Android instrumentation diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-instrumentation-diagnostics
+          path: |
+            android-instrumentation-diagnostics/
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Build debug APK
+        if: always()
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
